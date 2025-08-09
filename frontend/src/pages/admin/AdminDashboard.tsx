@@ -18,7 +18,7 @@ interface ClassData {
   year: number;
   semester: number;
   teacherName: string;
-  teacherUsername?: string; // Optional, include if backend sends teacherUsername
+  teacherUsername?: string;
   classStrength: number;
   boys: number;
   girls: number;
@@ -27,7 +27,24 @@ interface ClassData {
   isActive: boolean;
   workingDays?: number;
   workingDaysLocked?: boolean;
-  studentIds?: string[]; // Optional, to handle studentIds from backend
+  studentIds?: string[];
+}
+
+interface UserData{
+  _id: string;
+  name: string;
+  username: string;
+  collegeId: string;
+}
+
+interface FacultyData {
+  _id: string;
+  userId?: string;
+  name: string;
+  user: UserData;
+  username: string;
+  collegeId: string;
+  subjects: string[];
 }
 
 const AdminDashboard: React.FC = () => {
@@ -45,41 +62,92 @@ const AdminDashboard: React.FC = () => {
     collegeId: '',
     subjects: ''
   });
-  const [facultyList, setFacultyList] = useState<any[]>([]);
+  const [facultyList, setFacultyList] = useState<FacultyData[]>([]);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
+
+  // Helper to get cookie by name
+  const getCookie = (name: string): string | null => {
+    const value = `; ${document.cookie}`;
+    const parts = value.split(`; ${name}=`);
+    if (parts.length === 2) return parts.pop()?.split(';').shift() || null;
+    return null;
+  };
 
   useEffect(() => {
     // Check admin authentication
     const adminAuth = localStorage.getItem('user');
-    if (!adminAuth || JSON.parse(adminAuth).role !== 'admin') {
+    let token = localStorage.getItem('token');
+    
+    // Fallback to cookie if localStorage token is missing
+    if (!token) {
+      token = getCookie('token') || getCookie('jwt');
+      if (token) {
+        console.log('Using token from cookie:', token);
+        localStorage.setItem('token', token);
+      }
+    }
+
+    console.log('Admin auth:', adminAuth, 'Token:', token);
+
+    if (!adminAuth || !token || JSON.parse(adminAuth).role !== 'admin') {
+      console.error('Admin authentication failed, redirecting to /admin');
+      toast.error('Please log in as admin');
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
       navigate('/admin');
       return;
     }
 
+    // Configure axios with default headers
+    axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+
     // Fetch classes from API
     const fetchClasses = async () => {
       try {
+        console.log('Fetching classes with token:', token);
         const response = await axios.get('/api/classes');
+        console.log('Classes response:', response.data);
         setClasses(response.data.classes);
-      } catch (error) {
-        console.error('Error fetching classes:', error);
-        toast.error('Failed to load classes');
+      } catch (error: any) {
+        console.error('Error fetching classes:', error.response?.data || error.message);
+        const message = error.response?.data?.message || 'Failed to load classes';
+        toast.error(message);
+        if (error.response?.status === 401 || error.response?.status === 403) {
+          console.error('Unauthorized, redirecting to login');
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+          navigate('/admin');
+        }
       }
     };
 
     // Fetch faculty list for dropdown
     const fetchFacultyList = async () => {
       try {
+        console.log('Fetching faculty list with token:', token);
         const response = await axios.get('/api/faculty');
+        console.log('Faculty response:', response.data);
         setFacultyList(response.data.faculty);
-      } catch (error) {
-        console.error('Error fetching faculty list:', error);
-        toast.error('Failed to load faculty list');
+      } catch (error: any) {
+        console.error('Error fetching faculty list:', error.response?.data || error.message);
+        const message = error.response?.data?.message || 'Failed to load faculty list';
+        toast.error(message);
+        if (error.response?.status === 401 || error.response?.status === 403) {
+          console.error('Unauthorized, redirecting to login');
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+          navigate('/admin');
+        }
       }
     };
 
     fetchClasses();
     fetchFacultyList();
+
+    // Cleanup axios headers on unmount
+    return () => {
+      delete axios.defaults.headers.common['Authorization'];
+    };
   }, [navigate]);
 
   const handleDeleteClass = async (classId: string) => {
@@ -90,9 +158,30 @@ const AdminDashboard: React.FC = () => {
         setClasses(updatedClasses);
         toast.success('Class deleted successfully');
       } catch (error: any) {
-        console.error('Error deleting class:', error);
-        const errorMessage = error.response?.data?.message || 'Failed to delete class';
-        toast.error(errorMessage);
+        console.error('Error deleting class:', error.response?.data || error.message);
+        const message = error.response?.data?.message || 'Failed to delete class';
+        toast.error(message);
+        if (error.response?.status === 401 || error.response?.status === 403) {
+          navigate('/admin');
+        }
+      }
+    }
+  };
+
+  const handleDeleteFaculty = async (facultyId: string) => {
+    if (window.confirm('Are you sure you want to delete this faculty member?')) {
+      try {
+        await axios.delete(`/api/faculty/${facultyId}`);
+        const updatedFaculty = facultyList.filter(fac => fac._id !== facultyId);
+        setFacultyList(updatedFaculty);
+        toast.success('Faculty deleted successfully');
+      } catch (error: any) {
+        console.error('Error deleting faculty:', error.response?.data || error.message);
+        const message = error.response?.data?.message || 'Failed to delete faculty';
+        toast.error(message);
+        if (error.response?.status === 401 || error.response?.status === 403) {
+          navigate('/admin');
+        }
       }
     }
   };
@@ -114,16 +203,14 @@ const AdminDashboard: React.FC = () => {
       const response = await axios.put(`/api/classes/${selectedClass.classId}/working-days`, {
         workingDays: workingDays
       });
-      console.log("Response from the Admin Dashboard: ", response);
-      console.log("Classes: ", classes);
-
+      console.log('Update working days response:', response.data);
       setClasses(classes.map(cls =>
         cls._id === selectedClass._id
           ? {
-            ...cls,
-            workingDays: response.data.class.workingDays,
-            workingDaysLocked: response.data.class.workingDaysLocked
-          }
+              ...cls,
+              workingDays: response.data.class.workingDays,
+              workingDaysLocked: response.data.class.workingDaysLocked
+            }
           : cls
       ));
 
@@ -131,9 +218,12 @@ const AdminDashboard: React.FC = () => {
       setShowWorkingDaysModal(false);
       setSelectedClass(null);
     } catch (error: any) {
-      console.error('Error updating working days:', error);
-      const errorMessage = error.response?.data?.message || 'Failed to update working days';
-      toast.error(errorMessage);
+      console.error('Error updating working days:', error.response?.data || error.message);
+      const message = error.response?.data?.message || 'Failed to update working days';
+      toast.error(message);
+      if (error.response?.status === 401 || error.response?.status === 403) {
+        navigate('/admin');
+      }
     }
   };
 
@@ -158,11 +248,12 @@ const AdminDashboard: React.FC = () => {
       setShowAddFaculty(false);
       const response = await axios.get('/api/faculty');
       setFacultyList(response.data.faculty);
-    } catch (err) {
-      if (axios.isAxiosError(err)) {
-        toast.error(err.response?.data?.message || 'Failed to create faculty');
-      } else {
-        toast.error('Failed to create faculty');
+    } catch (error: any) {
+      console.error('Error adding faculty:', error.response?.data || error.message);
+      const message = error.response?.data?.message || 'Failed to create faculty';
+      toast.error(message);
+      if (error.response?.status === 401 || error.response?.status === 403) {
+        navigate('/admin');
       }
     }
   };
@@ -170,7 +261,7 @@ const AdminDashboard: React.FC = () => {
   return (
     <div className="min-h-screen bg-neutral-900 dark:bg-white">
       <Header title="Admin Dashboard" showLogout showHome />
-
+      
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         {/* Header Section */}
         <div className="flex justify-between items-center mb-8">
@@ -239,7 +330,7 @@ const AdminDashboard: React.FC = () => {
                 <Users className="w-6 h-6 text-white" />
               </div>
               <div>
-                <p className="text-2xl font-bold text-white">{classes.length}</p>
+                <p className="text-2xl font-bold text-white">{facultyList.length}</p>
                 <p className="text-gray-400">Teachers</p>
               </div>
             </div>
@@ -247,9 +338,9 @@ const AdminDashboard: React.FC = () => {
         </div>
 
         {/* Classes Table */}
-        <Card className="p-6 bg-neutral-800 dark:bg-gray-100">
+        <Card className="p-6 bg-neutral-800 dark:bg-gray-100 mb-8">
           <h3 className="text-xl font-bold text-white mb-6">All Classes</h3>
-
+          
           {classes.length === 0 ? (
             <div className="text-center py-12">
               <School className="w-16 h-16 text-gray-500 mx-auto mb-4" />
@@ -367,6 +458,86 @@ const AdminDashboard: React.FC = () => {
           )}
         </Card>
 
+        {/* Faculty Table */}
+        <Card className="p-6 bg-neutral-800 dark:bg-gray-100 mb-8">
+          <h3 className="text-xl font-bold text-white mb-6">All Teachers</h3>
+          
+          {facultyList.length === 0 ? (
+            <div className="text-center py-12">
+              <Users className="w-16 h-16 text-gray-500 mx-auto mb-4" />
+              <h4 className="text-lg font-medium text-gray-400 mb-2">
+                No Teachers Created
+              </h4>
+              <p className="text-gray-500 mb-6">
+                Add your first teacher to get started
+              </p>
+              <Button
+                onClick={() => setShowAddFaculty(true)}
+                icon={Plus}
+              >
+                Add First Teacher
+              </Button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full">
+                <thead>
+                  <tr className="border-b border-gray-700">
+                    <th className="text-left py-3 px-4 text-gray-300">Name</th>
+                    <th className="text-left py-3 px-4 text-gray-300">Username</th>
+                    <th className="text-left py-3 px-4 text-gray-300">College ID</th>
+                    <th className="text-left py-3 px-4 text-gray-300">Subjects</th>
+                    <th className="text-left py-3 px-4 text-gray-300">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {facultyList.map((faculty) => (
+                    <tr key={faculty._id} className="border-b border-gray-800 hover:bg-gray-800/50">
+                      <td className="py-4 px-4 text-gray-300 dark:text-gray-800">{faculty.name}</td>
+                      <td className="py-4 px-4 text-gray-300 dark:text-gray-800">{faculty.user.username}</td>
+                      <td className="py-4 px-4 text-gray-300 dark:text-gray-800">{faculty.collegeId}</td>
+                      <td className="py-4 px-4 text-gray-300 dark:text-gray-800">
+                        {faculty.subjects.join(', ')}
+                      </td>
+                      <td className="py-4 px-4">
+                        <div className="flex space-x-2">
+                          {/* <Button
+                            onClick={() => navigate(`/admin/faculty/${faculty._id}`)}
+                            icon={Eye}
+                            variant="secondary"
+                            size="sm"
+                          >
+                            View
+                          </Button> */}
+                          <Button
+                            onClick={() => handleDeleteFaculty(faculty._id)}
+                            icon={Trash2}
+                            variant="danger"
+                            size="sm"
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        {/* Add Faculty Button */}
+        <div className="mt-8">
+          <Button
+            onClick={() => setShowAddFaculty(true)}
+            icon={Plus}
+            size="lg"
+          >
+            Add Faculty
+          </Button>
+        </div>
+
         {/* Working Days Modal */}
         {showWorkingDaysModal && selectedClass && (
           <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50">
@@ -460,17 +631,6 @@ const AdminDashboard: React.FC = () => {
             </Card>
           </div>
         )}
-
-        {/* Add Faculty Button */}
-        <div className="mt-8">
-          <Button
-            onClick={() => setShowAddFaculty(true)}
-            icon={Plus}
-            size="lg"
-          >
-            Add Faculty
-          </Button>
-        </div>
 
         {/* Add Faculty Modal */}
         {showAddFaculty && (

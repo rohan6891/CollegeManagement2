@@ -12,7 +12,8 @@ const classSchema = new mongoose.Schema({
   girls: { type: Number, required: true },
   subjects: [{
     name: { type: String, required: true },
-    teacher: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true }
+    teacher: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+    period: { type: Number, required: true } // Period number for the subject
   }],
   studentIds: [{ // Added studentIds field
     type: mongoose.Schema.Types.ObjectId,

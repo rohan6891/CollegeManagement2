@@ -19,7 +19,7 @@ router.post('/create', async (req, res) => {
       year,
       semester,
       teacherId,
-      subjects
+      subjects // Now includes period
     } = req.body;
 
     console.log('Received payload:', req.body);
@@ -40,18 +40,22 @@ router.post('/create', async (req, res) => {
       return res.status(400).json({ message: 'At least one subject is required' });
     }
 
-    // Validate each subject's teacherId and map to schema
+    // Validate each subject's teacherId and period, map to schema
     const formattedSubjects = subjects.map(subject => ({
       name: subject.name,
-      teacher: subject.teacherId
+      teacher: subject.teacherId,
+      period: subject.period
     }));
 
     for (const subject of formattedSubjects) {
-      if (!subject.name || !subject.teacher) {
-        return res.status(400).json({ message: `Invalid subject data: ${subject.name || 'Unnamed subject'} is missing name or teacher ID` });
+      if (!subject.name || !subject.teacher || !subject.period) {
+        return res.status(400).json({ message: `Invalid subject data: ${subject.name || 'Unnamed subject'} is missing name, teacher ID, or period` });
       }
       if (!mongoose.Types.ObjectId.isValid(subject.teacher)) {
         return res.status(400).json({ message: `Invalid teacher ID format for subject ${subject.name}` });
+      }
+      if (isNaN(subject.period) || subject.period < 1 || subject.period > 8) {
+        return res.status(400).json({ message: `Invalid period for subject ${subject.name}: must be between 1 and 8` });
       }
       const subjectTeacher = await Faculty.findOne({ user: subject.teacher }).populate('user');
       if (!subjectTeacher) {
@@ -87,7 +91,7 @@ router.post('/create', async (req, res) => {
       classStrength,
       boys,
       girls,
-      subjects: formattedSubjects,
+      subjects: formattedSubjects, // Includes period
       classId: nextClassId
     });
 
@@ -146,7 +150,7 @@ router.get('/debug-classes', async (req, res) => {
     allClasses.forEach(cls => {
       console.log(`Class: ${cls.classCode}, Teacher: ${cls.teacher ? cls.teacher._id : 'None'}`);
       cls.subjects.forEach(subject => {
-        console.log(`Subject: ${subject.name}, Teacher: ${subject.teacher ? subject.teacher._id : 'None'}`);
+        console.log(`Subject: ${subject.name}, Teacher: ${subject.teacher ? subject.teacher._id : 'None'}, Period: ${subject.period}`);
       });
     });
     res.json({ 
@@ -158,7 +162,8 @@ router.get('/debug-classes', async (req, res) => {
         subjects: cls.subjects.map(subject => ({
           name: subject.name,
           teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null
+          teacherName: subject.teacher ? subject.teacher.name : null,
+          period: subject.period
         }))
       }))
     });
@@ -179,10 +184,17 @@ router.get('/my-class', verifyToken, async (req, res) => {
       return res.status(403).json({ message: 'Access denied' });
     }
 
-    console.log('Looking for class with teacher:', req.user.userId);
-    const classDoc = await Class.findOne({ teacher: req.user.userId })
+    console.log('Looking for class with teacher or subjects.teacher:', req.user.userId);
+    const classDoc = await Class.findOne({
+      $or: [
+        { teacher: req.user.userId }, // Class teacher
+        { 'subjects.teacher': req.user.userId } // Subject teacher
+      ]
+    })
       .populate('teacher')
       .populate('subjects.teacher');
+
+    console.log('Class document found:', classDoc);
 
     if (!classDoc) {
       console.log('Class not found for teacher:', req.user.userId);
@@ -208,7 +220,8 @@ router.get('/my-class', verifyToken, async (req, res) => {
         subjects: classDoc.subjects.map(subject => ({
           name: subject.name,
           teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null
+          teacherName: subject.teacher ? subject.teacher.name : null,
+          period: subject.period // Include period
         }))
       }
     });
@@ -245,10 +258,12 @@ router.get('/', async (req, res) => {
       classes: classes.map(cls => ({
         ...cls.toObject(),
         teacherName: cls.teacher ? cls.teacher.name : null,
+        teacherUsername: cls.teacher ? cls.teacher.username : null,
         subjects: cls.subjects.map(subject => ({
           name: subject.name,
           teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null
+          teacherName: subject.teacher ? subject.teacher.name : null,
+          period: subject.period
         }))
       }))
     });
@@ -280,7 +295,8 @@ router.get('/id/:classId', async (req, res) => {
         subjects: classDoc.subjects.map(subject => ({
           name: subject.name,
           teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null
+          teacherName: subject.teacher ? subject.teacher.name : null,
+          period: subject.period
         }))
       }
     });
@@ -325,7 +341,8 @@ router.get('/:classCode', verifyToken, async (req, res) => {
         subjects: classDoc.subjects.map(subject => ({
           name: subject.name,
           teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null
+          teacherName: subject.teacher ? subject.teacher.name : null,
+          period: subject.period
         }))
       }
     });
@@ -399,7 +416,6 @@ router.get('/:classCode/stats', verifyToken, async (req, res) => {
 });
 
 // Update working days for a class
-// Update working days for a class
 router.put('/:classId/working-days', async (req, res) => {
   try {
     console.log("Request for updating working days received:", req.body);
@@ -450,7 +466,8 @@ router.put('/:classId/working-days', async (req, res) => {
         subjects: updatedClass.subjects.map(subject => ({
           name: subject.name,
           teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null
+          teacherName: subject.teacher ? subject.teacher.name : null,
+          period: subject.period
         }))
       }
     });

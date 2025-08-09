@@ -73,6 +73,7 @@ router.get('/', requireAuth(['admin', 'faculty']), async (req, res) => {
   try {
     // Populate user info for each faculty
     const faculty = await Faculty.find().populate('user', 'name username collegeId');
+    console.log('Fetched faculty:', faculty);
     res.status(200).json({ faculty });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });

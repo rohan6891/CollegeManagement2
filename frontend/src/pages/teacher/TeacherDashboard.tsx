@@ -24,6 +24,7 @@ interface Student {
   rollNumber: string;
   dob: string;
   parentName: string;
+  parentPhone: string;
   address: string;
   credentials: {
     username: string;
@@ -638,6 +639,16 @@ const TeacherDashboard: React.FC = () => {
                   <div>
                     <h4 style={{ fontSize: '18px', fontWeight: 'bold', marginBottom: '8px', color: currentTheme.text }}>
                       {subject.name || subject}
+                      {subject.isLab && (
+                        <span style={{ 
+                          color: '#10b981', 
+                          fontSize: '14px', 
+                          fontWeight: 'normal',
+                          marginLeft: '8px'
+                        }}>
+                          ({subject.duration || 2}hrs)
+                        </span>
+                      )}
                     </h4>
                     <p style={{ color: currentTheme.textSecondary, margin: 0 }}>
                       Teacher: {subject.teacherName || 'N/A'}
@@ -721,6 +732,7 @@ const TeacherDashboard: React.FC = () => {
                     <th style={{ textAlign: 'left', padding: '12px 16px', color: currentTheme.textSecondary }}>Roll Number</th>
                     <th style={{ textAlign: 'left', padding: '12px 16px', color: currentTheme.textSecondary }}>DOB</th>
                     <th style={{ textAlign: 'left', padding: '12px 16px', color: currentTheme.textSecondary }}>Parent Name</th>
+                    <th style={{ textAlign: 'left', padding: '12px 16px', color: currentTheme.textSecondary }}>Parent Phone</th>
                     <th style={{ textAlign: 'left', padding: '12px 16px', color: currentTheme.textSecondary }}>Login</th>
                     <th style={{ textAlign: 'left', padding: '12px 16px', color: currentTheme.textSecondary }}>Attendance</th>
                   </tr>
@@ -754,6 +766,7 @@ const TeacherDashboard: React.FC = () => {
                       <td style={{ padding: '12px 16px', color: currentTheme.text }}>{student.rollNumber}</td>
                       <td style={{ padding: '12px 16px', color: currentTheme.text }}>{student.dob}</td>
                       <td style={{ padding: '12px 16px', color: currentTheme.text }}>{student.parentName}</td>
+                      <td style={{ padding: '12px 16px', color: currentTheme.text }}>{student.parentPhone || 'N/A'}</td>
                       <td style={{ padding: '12px 16px', color: currentTheme.text }}>
                         <div style={{ fontSize: '12px' }}>
                           <div>👤 {student.credentials.username}</div>
