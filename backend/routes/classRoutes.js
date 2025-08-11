@@ -47,6 +47,7 @@ router.post('/create', async (req, res) => {
       period: subject.period
     }));
 
+    const teacherIds = new Set([teacherId, ...subjects.map(s => s.teacherId)]); // Include class teacher and subject teachers
     for (const subject of formattedSubjects) {
       if (!subject.name || !subject.teacher || !subject.period) {
         return res.status(400).json({ message: `Invalid subject data: ${subject.name || 'Unnamed subject'} is missing name, teacher ID, or period` });
@@ -91,11 +92,17 @@ router.post('/create', async (req, res) => {
       classStrength,
       boys,
       girls,
-      subjects: formattedSubjects, // Includes period
+      subjects: formattedSubjects,
       classId: nextClassId
     });
 
     await newClass.save();
+
+    // Update Faculty documents with the new class ID
+    await Faculty.updateMany(
+      { user: { $in: Array.from(teacherIds) } },
+      { $addToSet: { classes: newClass._id } }
+    );
 
     // Populate teacher details for response
     const populatedClass = await Class.findById(newClass._id)
@@ -141,92 +148,120 @@ router.post('/create', async (req, res) => {
 });
 
 // Debug route to check all classes
-router.get('/debug-classes', async (req, res) => {
-  try {
-    const allClasses = await Class.find({})
-      .populate('teacher')
-      .populate('subjects.teacher');
-    console.log('All classes in database:', allClasses.length);
-    allClasses.forEach(cls => {
-      console.log(`Class: ${cls.classCode}, Teacher: ${cls.teacher ? cls.teacher._id : 'None'}`);
-      cls.subjects.forEach(subject => {
-        console.log(`Subject: ${subject.name}, Teacher: ${subject.teacher ? subject.teacher._id : 'None'}, Period: ${subject.period}`);
-      });
-    });
-    res.json({ 
-      totalClasses: allClasses.length,
-      classes: allClasses.map(cls => ({
-        classCode: cls.classCode,
-        teacherId: cls.teacher ? cls.teacher._id : null,
-        teacherName: cls.teacher ? cls.teacher.name : null,
-        subjects: cls.subjects.map(subject => ({
-          name: subject.name,
-          teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null,
-          period: subject.period
-        }))
-      }))
-    });
-  } catch (error) {
-    console.error('Debug classes error:', error);
-    res.status(500).json({ message: 'Server error' });
-  }
-});
-
-// Get teacher's own class data (authenticated route)
+// Get classes assigned to the authenticated teacher
 router.get('/my-class', verifyToken, async (req, res) => {
   try {
-    console.log('=== MY-CLASS ROUTE HIT ===');
+    console.log('=== GET MY CLASSES START ===');
     console.log('User:', req.user);
 
     if (req.user.role !== 'faculty') {
       console.log('Access denied - role:', req.user.role);
-      return res.status(403).json({ message: 'Access denied' });
+      return res.status(403).json({ message: 'Access denied - not a teacher' });
     }
 
-    console.log('Looking for class with teacher or subjects.teacher:', req.user.userId);
-    const classDoc = await Class.findOne({
+    // Convert userId to ObjectId
+    let userId;
+    try {
+      userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+    } catch (error) {
+      console.error('Invalid userId format:', req.user.userId, error);
+      return res.status(400).json({ message: 'Invalid user ID format' });
+    }
+
+    // Find Faculty document
+    const faculty = await Faculty.findOne({ user: userId });
+    if (!faculty) {
+      console.log('Faculty not found for userId:', userId.toString());
+      return res.status(404).json({ message: 'Faculty profile not found' });
+    }
+
+    console.log('Faculty found:', {
+      facultyId: faculty._id.toString(),
+      classes: faculty.classes.map(cls => cls.toString())
+    });
+
+    // Find classes assigned to the teacher
+    const classes = await Class.find({
       $or: [
-        { teacher: req.user.userId }, // Class teacher
-        { 'subjects.teacher': req.user.userId } // Subject teacher
+        { teacher: userId },
+        { 'subjects.teacher': userId }
       ]
-    })
-      .populate('teacher')
-      .populate('subjects.teacher');
+    }).select('classCode classId university course subjects teacher workingDays studentIds');
 
-    console.log('Class document found:', classDoc);
-
-    if (!classDoc) {
-      console.log('Class not found for teacher:', req.user.userId);
-      const allClasses = await Class.find({}).select('classCode');
-      console.log('Available classes:', allClasses.map(c => c.classCode));
-      return res.status(404).json({
-        message: 'Class not found',
-        searchedFor: req.user.userId,
-        availableClasses: allClasses.map(c => c.classCode)
-      });
+    if (!classes.length) {
+      console.log('No classes found for teacher:', userId.toString());
+      return res.status(200).json({ classes: [] });
     }
 
-    console.log('Returning class data:', classDoc.classCode);
+    console.log('Classes found:', classes.map(cls => cls.classCode));
+    let subjects = classes.map(cls => cls.subjects);
+    // Filter subjects by teacher if needed
+    subjects = subjects[0].filter(s => s.teacher.toString() === userId.toString());
+    // subjects.forEach((cls) => {
+    //   cls.subjects = cls.subjects.filter(subject => subject.teacher.toString() === userId.toString());
+    // });
+
+    // classes.subjects = classes.subjects.filter((subject) => subjtsect.teacher.toString() === userId.toString());
+    // Format response
+    const classData = classes.map(cls => ({
+      _id: cls._id,
+      classCode: cls.classCode,
+      classId: cls.classId,
+      university: cls.university,
+      course: cls.course,
+      subjects: subjects,
+      teacher: cls.teacher,
+      workingDays: cls.workingDays || 100,
+      studentCount: cls.studentIds?.length || 0,
+      students: cls.studentIds || []
+    }));
+
+    res.json({ classes: classData });
+  } catch (error) {
+    console.error('Get my classes error:', error);
+    res.status(500).json({
+      message: 'Server error',
+      error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error'
+    });
+  }
+});
+
+// Debug endpoint to verify class data
+router.get('/debug-classes', verifyToken, async (req, res) => {
+  try {
+    console.log('=== DEBUG CLASSES START ===');
+    console.log('User:', req.user);
+
+    if (req.user.role !== 'faculty') {
+      console.log('Access denied - role:', req.user.role);
+      return res.status(403).json({ message: 'Access denied - not a teacher' });
+    }
+
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+    const faculty = await Faculty.findOne({ user: userId });
+    const classes = await Class.find({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ]
+    });
+
     res.json({
-      class: {
-        classId: classDoc.classId,
-        classCode: classDoc.classCode,
-        teacherName: classDoc.teacher ? classDoc.teacher.name : req.user.username,
-        university: classDoc.university,
-        course: classDoc.course,
-        year: classDoc.year,
-        semester: classDoc.semester,
-        subjects: classDoc.subjects.map(subject => ({
-          name: subject.name,
-          teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null,
-          period: subject.period // Include period
-        }))
-      }
+      faculty: faculty ? {
+        _id: faculty._id,
+        user: faculty.user,
+        classes: faculty.classes
+      } : null,
+      classes: classes.map(cls => ({
+        _id: cls._id,
+        classCode: cls.classCode,
+        classId: cls.classId,
+        teacher: cls.teacher,
+        subjects: cls.subjects
+      }))
     });
   } catch (error) {
-    console.error('Get teacher class error:', error);
+    console.error('Debug classes error:', error);
     res.status(500).json({ message: 'Server error' });
   }
 });
@@ -305,28 +340,32 @@ router.get('/id/:classId', async (req, res) => {
     res.status(500).json({ message: 'Server error' });
   }
 });
-
-// Get class details
-router.get('/:classCode', verifyToken, async (req, res) => {
+router.get('/:classId', verifyToken, async (req, res) => {
   try {
-    const { classCode } = req.params;
+    const { classId } = req.params;
 
-    const classDoc = await Class.findOne({ classCode })
+    const classDoc = await Class.findOne({ classId })
       .populate('studentIds')
       .populate('teacher')
       .populate('subjects.teacher');
     
     if (!classDoc) {
+      console.log(`Class not found for classId: ${classId}`);
       return res.status(404).json({ message: 'Class not found' });
     }
 
     // Check if user has permission to view this class
-    if (req.user.type === 'teacher' && !classDoc.teacher.equals(req.user._id)) {
-      return res.status(403).json({ message: 'Access denied' });
+    if (req.user.role === 'faculty') {
+      const faculty = await Faculty.findOne({ user: req.user.userId });
+      if (!faculty || !faculty.classes.some(cls => cls.toString() === classDoc._id.toString())) {
+        console.log(`Access denied for teacher: ${req.user.userId}, classId: ${classId}`);
+        return res.status(403).json({ message: 'Access denied' });
+      }
     }
 
     res.json({
       classInfo: {
+        classId: classDoc.classId,
         classCode: classDoc.classCode,
         university: classDoc.university,
         course: classDoc.course,
@@ -338,12 +377,17 @@ router.get('/:classCode', verifyToken, async (req, res) => {
         boys: classDoc.boys,
         girls: classDoc.girls,
         totalStudents: classDoc.studentIds.length,
-        subjects: classDoc.subjects.map(subject => ({
-          name: subject.name,
-          teacherId: subject.teacher ? subject.teacher._id : null,
-          teacherName: subject.teacher ? subject.teacher.name : null,
-          period: subject.period
-        }))
+        isClassTeacher: classDoc.teacher && classDoc.teacher._id.toString() === req.user.userId,
+        subjects: classDoc.subjects
+          .filter(subject => req.user.role !== 'faculty' || 
+            (subject.teacher && (subject.teacher._id.toString() === req.user.userId || 
+                                classDoc.teacher._id.toString() === req.user.userId)))
+          .map(subject => ({
+            name: subject.name,
+            teacherId: subject.teacher ? subject.teacher._id : null,
+            teacherName: subject.teacher ? subject.teacher.name : null,
+            period: subject.period
+          }))
       }
     });
   } catch (error) {
@@ -352,18 +396,31 @@ router.get('/:classCode', verifyToken, async (req, res) => {
   }
 });
 
-// Delete class
-router.delete('/:classId', async (req, res) => {
+// Delete class by classId
+router.delete('/:classId', verifyToken, async (req, res) => {
   try {
     const { classId } = req.params;
-    
+
+    // Check if user has permission (e.g., admin role)
+    if (req.user.role !== 'admin') {
+      console.log(`Access denied for user: ${req.user.userId}, role: ${req.user.role}`);
+      return res.status(403).json({ message: 'Access denied - admin only' });
+    }
+
     const deletedClass = await Class.findOneAndDelete({ classId });
     
     if (!deletedClass) {
+      console.log(`Class not found for classId: ${classId}`);
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    // Also delete associated students
+    // Remove class from Faculty documents
+    await Faculty.updateMany(
+      { classes: deletedClass._id },
+      { $pull: { classes: deletedClass._id } }
+    );
+
+    // Delete associated students
     await Student.deleteMany({ classCode: deletedClass.classCode });
 
     res.json({ message: 'Class and associated students deleted successfully' });
@@ -372,11 +429,23 @@ router.delete('/:classId', async (req, res) => {
     res.status(500).json({ message: 'Server error' });
   }
 });
-
 // Get class statistics
 router.get('/:classCode/stats', verifyToken, async (req, res) => {
   try {
     const { classCode } = req.params;
+
+    const classDoc = await Class.findOne({ classCode });
+    if (!classDoc) {
+      return res.status(404).json({ message: 'Class not found' });
+    }
+
+    // Check if user has permission to view stats
+    if (req.user.role === 'faculty') {
+      const faculty = await Faculty.findOne({ user: req.user.userId });
+      if (!faculty || !faculty.classes.some(cls => cls.toString() === classDoc._id.toString())) {
+        return res.status(403).json({ message: 'Access denied' });
+      }
+    }
 
     const students = await Student.find({ classCode });
     
@@ -446,7 +515,7 @@ router.put('/:classId/working-days', async (req, res) => {
 
     // Update with working days and lock it
     const updatedClass = await Class.findOneAndUpdate(
-      { classId }, // Query by classId field
+      { classId },
       { 
         workingDays: workingDays,
         workingDaysLocked: true

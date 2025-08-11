@@ -15,6 +15,7 @@ interface MarksAllocationModalProps {
   isOpen: boolean;
   onClose: () => void;
   classCode: string;
+  classId: string; // Added classId prop
   onMarksAllocated: () => void;
 }
 
@@ -22,6 +23,7 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
   isOpen,
   onClose,
   classCode,
+  classId,
   onMarksAllocated
 }) => {
   const [students, setStudents] = useState<Student[]>([]);
@@ -38,7 +40,7 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
     if (isOpen) {
       loadStudentsAndSubjects();
     }
-  }, [isOpen]);
+  }, [isOpen, classId, classCode]);
 
   const loadStudentsAndSubjects = async () => {
     try {
@@ -46,54 +48,52 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
       
       // Try multiple token storage locations
       let token = null;
-      let authData = null;
-      
-      // Check teacherAuth first
-      const teacherAuth = localStorage.getItem('teacherAuth');
-      if (teacherAuth) {
+      const teacherInfo = localStorage.getItem('teacher');
+      if (teacherInfo) {
         try {
-          authData = JSON.parse(teacherAuth);
-          token = authData.token;
+          const authData = JSON.parse(teacherInfo);
+          token = authData.token || localStorage.getItem('token');
         } catch (e) {
-          console.warn('Failed to parse teacherAuth:', e);
+          console.warn('Failed to parse teacher info:', e);
         }
-      }
-      
-      // Fallback to regular token
-      if (!token) {
+      } else {
         token = localStorage.getItem('token');
       }
       
       if (!token) {
         toast.error('No authentication found. Please login again.');
+        setTimeout(() => {
+          localStorage.removeItem('token');
+          localStorage.removeItem('teacher');
+          window.location.href = '/teacher';
+        }, 2000);
         return;
       }
       
-      // Set axios defaults
       axios.defaults.baseURL = 'http://localhost:5000';
       
-      console.log('Loading class data for marks allocation...');
+      console.log(`Loading class data for classId: ${classId}, classCode: ${classCode}`);
       
-      // Get class data first
-      const classDoc = await axios.get('/api/classes/my-class', {
+      // Get class data using classId
+      const classResponse = await axios.get(`/api/classes/${classId}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
-      console.log('Class data loaded:', classDoc.data);
+      console.log('Class data loaded:', classResponse.data);
 
-      if (classDoc.data.class) {
+      if (classResponse.data.classInfo) {
         // Set subjects from class
-        setClassSubjects(classDoc.data.class.subjects || []);
+        setClassSubjects(classResponse.data.classInfo.subjects || []);
         
-        // Load students
-        const response = await axios.get(`/api/students/by-class/${classDoc.data.class.classId}`, {
+        // Load students using classCode
+        const studentResponse = await axios.get(`/api/students/class/${classCode}`, {
           headers: { Authorization: `Bearer ${token}` }
         });
 
-        console.log('Students loaded for marks:', response.data);
+        console.log('Students loaded for marks:', studentResponse.data);
 
-        if (response.data.students && response.data.students.length > 0) {
-          const studentsWithMarks = response.data.students.map((student: any) => ({
+        if (studentResponse.data.students && studentResponse.data.students.length > 0) {
+          const studentsWithMarks = studentResponse.data.students.map((student: any) => ({
             _id: student._id,
             name: student.name,
             rollNumber: student.rollNumber,
@@ -109,15 +109,18 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
         toast.error('Class information not found');
       }
     } catch (error: any) {
-      console.error('Error loading students and subjects:', error);
-      console.error('Error details:', error.response?.data);
-      
+      console.error('Error loading students and subjects:', error.response?.data || error);
       if (error.response?.status === 401) {
-        toast.error('Authentication expired. Please login again.');
-        localStorage.removeItem('teacherAuth');
-        localStorage.removeItem('token');
+        toast.error('Session expired. Redirecting to login...');
+        setTimeout(() => {
+          localStorage.removeItem('token');
+          localStorage.removeItem('teacher');
+          window.location.href = '/teacher';
+        }, 2000);
       } else if (error.response?.status === 403) {
         toast.error('Access denied. Please check your permissions.');
+      } else if (error.response?.status === 404) {
+        toast.error('Class not found. Please refresh and try again.');
       } else {
         toast.error(error.response?.data?.message || 'Failed to load data. Please check your connection.');
       }
@@ -163,42 +166,29 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
       setSubmitting(true);
       // Try multiple token storage locations
       let token = null;
-      let authData = null;
-      
-      // Check teacherAuth first
-      const teacherAuth = localStorage.getItem('teacherAuth');
-      if (teacherAuth) {
+      const teacherInfo = localStorage.getItem('teacher');
+      if (teacherInfo) {
         try {
-          authData = JSON.parse(teacherAuth);
-          token = authData.token;
+          const authData = JSON.parse(teacherInfo);
+          token = authData.token || localStorage.getItem('token');
         } catch (e) {
-          console.warn('Failed to parse teacherAuth:', e);
+          console.warn('Failed to parse teacher info:', e);
         }
-      }
-      
-      // Fallback to regular token
-      if (!token) {
+      } else {
         token = localStorage.getItem('token');
       }
       
       if (!token) {
         toast.error('No authentication found. Please login again.');
+        setTimeout(() => {
+          localStorage.removeItem('token');
+          localStorage.removeItem('teacher');
+          window.location.href = '/teacher';
+        }, 2000);
         return;
       }
       
       console.log('Submitting marks for students:', studentsWithMarks.length);
-
-      // Get class data first to get classId
-      const classResponse = await axios.get('/api/classes/my-class', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-
-      if (!classResponse.data.class || !classResponse.data.class.classId) {
-        toast.error('Class information not found. Please try again.');
-        return;
-      }
-
-      const classId = classResponse.data.class.classId;
 
       // Prepare bulk marks data
       const studentsMarks = studentsWithMarks.map(student => ({
@@ -206,7 +196,7 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
         marks: parseFloat(student.marks)
       }));
 
-      // Use bulk marks allocation endpoint
+      // Use bulk marks allocation endpoint with classId
       const response = await axios.post(`/api/students/bulk-marks/${classId}`, {
         subject: marksData.subject,
         type: marksData.type,
@@ -221,8 +211,6 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
       if (response.data.errors && response.data.errors.length > 0) {
         console.warn('Some errors occurred:', response.data.errors);
         toast.success(`Marks allocated to ${response.data.studentsUpdated} students. ${response.data.errors.length} errors occurred.`);
-        
-        // Show first few errors
         response.data.errors.slice(0, 3).forEach((error: string) => {
           toast.error(error, { duration: 5000 });
         });
@@ -241,15 +229,20 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
       onMarksAllocated();
       onClose();
     } catch (error: any) {
-      console.error('Error allocating marks:', error);
-      console.error('Error details:', error.response?.data);
-      
+      console.error('Error allocating marks:', error.response?.data || error);
       if (error.response?.status === 403) {
         toast.error('Access denied. Please check your permissions.');
       } else if (error.response?.status === 404) {
         toast.error('Class or students not found. Please refresh and try again.');
       } else if (error.response?.status === 400) {
         toast.error(error.response?.data?.message || 'Invalid data provided.');
+      } else if (error.response?.status === 401) {
+        toast.error('Session expired. Redirecting to login...');
+        setTimeout(() => {
+          localStorage.removeItem('token');
+          localStorage.removeItem('teacher');
+          window.location.href = '/teacher';
+        }, 2000);
       } else {
         toast.error(error.response?.data?.message || 'Failed to allocate marks. Please try again.');
       }
@@ -271,7 +264,7 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
         <div className="flex justify-between items-center border-b border-gray-700 px-8 py-6 bg-neutral-900">
           <div>
             <h2 className="text-2xl font-bold text-white">Allocate Marks</h2>
-            <p className="text-gray-400 mt-1">Enter marks for each student</p>
+            <p className="text-gray-400 mt-1">Enter marks for each student (Class: {classCode})</p>
           </div>
           <Button
             onClick={onClose}
@@ -330,8 +323,8 @@ const MarksAllocationModal: React.FC<MarksAllocationModalProps> = ({
                   >
                     <option value="">Select Subject</option>
                     {classSubjects.map((subject, idx) => (
-                      <option key={idx} value={subject.name || subject}>
-                        {subject.name || subject}
+                      <option key={idx} value={subject.name}>
+                        {subject.name} (Period {subject.period})
                       </option>
                     ))}
                   </select>

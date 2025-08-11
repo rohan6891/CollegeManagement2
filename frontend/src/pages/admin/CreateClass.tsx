@@ -11,6 +11,7 @@ import axios from 'axios';
 interface Subject {
   name: string;
   teacherId: string;
+  period: number; // Added period
 }
 
 const CreateClass: React.FC = () => {
@@ -27,11 +28,9 @@ const CreateClass: React.FC = () => {
   });
 
   const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [newSubject, setNewSubject] = useState({ name: '', teacherId: '' });
+  const [newSubject, setNewSubject] = useState({ name: '', teacherId: '', period: '' });
   const [customSubjectChecked, setCustomSubjectChecked] = useState(false);
   const [customSubjectName, setCustomSubjectName] = useState('');
-  const [isLabSelected, setIsLabSelected] = useState(false);
-  const [labSubjectName, setLabSubjectName] = useState('');
   const [facultyList, setFacultyList] = useState<any[]>([]);
 
   useEffect(() => {
@@ -54,8 +53,7 @@ const CreateClass: React.FC = () => {
   const availableSubjects = [
     'Mathematics', 'Programming', 'Database', 'Networks', 'AI/ML', 'Linux',
     'Data Structures', 'Operating Systems', 'Software Engineering', 'Web Development',
-    'Computer Graphics', 'Compiler Design', 'Theory of Computation', 'Digital Electronics',
-    'LAB'
+    'Computer Graphics', 'Compiler Design', 'Theory of Computation', 'Digital Electronics'
   ];
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -80,8 +78,12 @@ const CreateClass: React.FC = () => {
 
     // Validate subjects array
     for (const subject of subjects) {
-      if (!subject.name || !subject.teacherId) {
-        toast.error(`Invalid subject data: ${subject.name || 'Unnamed subject'} is missing a teacher`);
+      if (!subject.name || !subject.teacherId || !subject.period) {
+        toast.error(`Invalid subject data: ${subject.name || 'Unnamed subject'} is missing name, teacher, or period`);
+        return;
+      }
+      if (isNaN(subject.period) || subject.period < 1 || subject.period > 8) {
+        toast.error(`Invalid period for subject ${subject.name}: must be between 1 and 8`);
         return;
       }
     }
@@ -97,7 +99,7 @@ const CreateClass: React.FC = () => {
         semester: parseInt(classData.semester),
         teacherId: classData.teacherId
       };
-      console.log('Sending payload:', payload); // Debug payload
+      console.log('Sending payload:', payload);
       const response = await axios.post('/api/classes/create', payload);
       const { classId } = response.data;
       toast.success(`Class created! Class ID: ${classId}`);
@@ -123,16 +125,7 @@ const CreateClass: React.FC = () => {
   };
 
   const addSubject = () => {
-    let subjectName = customSubjectChecked ? customSubjectName : newSubject.name;
-    
-    // Handle LAB selection
-    if (newSubject.name === 'LAB') {
-      if (!labSubjectName.trim()) {
-        toast.error('Please enter the subject name for the lab');
-        return;
-      }
-      subjectName = `${labSubjectName} LAB`;
-    }
+    const subjectName = customSubjectChecked ? customSubjectName : newSubject.name;
     
     if (!subjectName.trim()) {
       toast.error('Please provide a subject name');
@@ -142,24 +135,34 @@ const CreateClass: React.FC = () => {
       toast.error('Please select a teacher for the subject');
       return;
     }
+    if (!newSubject.period) {
+      toast.error('Please select a period for the subject');
+      return;
+    }
+    const period = parseInt(newSubject.period);
+    if (isNaN(period) || period < 1 || period > 8) {
+      toast.error('Period must be between 1 and 8');
+      return;
+    }
     if (subjects.some(s => s.name === subjectName)) {
       toast.error('Subject already exists');
+      return;
+    }
+    if (subjects.some(s => s.period === period)) {
+      toast.error('Period already assigned to another subject');
       return;
     }
     
     const subjectData = {
       name: subjectName,
       teacherId: newSubject.teacherId,
-      isLab: newSubject.name === 'LAB',
-      duration: newSubject.name === 'LAB' ? 2 : 1 // 2 hours for lab, 1 hour for regular subjects
+      period
     };
     
     setSubjects(prev => [...prev, subjectData]);
-    setNewSubject({ name: '', teacherId: '' });
+    setNewSubject({ name: '', teacherId: '', period: '' });
     setCustomSubjectName('');
     setCustomSubjectChecked(false);
-    setIsLabSelected(false);
-    setLabSubjectName('');
     toast.success('Subject added successfully');
   };
 
@@ -401,19 +404,13 @@ const CreateClass: React.FC = () => {
                   </label>
                   <select
                     value={customSubjectChecked ? '' : newSubject.name}
-                    onChange={(e) => {
-                      setNewSubject(prev => ({ ...prev, name: e.target.value }));
-                      setIsLabSelected(e.target.value === 'LAB');
-                      if (e.target.value !== 'LAB') {
-                        setLabSubjectName('');
-                      }
-                    }}
+                    onChange={(e) => setNewSubject(prev => ({ ...prev, name: e.target.value }))}
                     className="w-full px-3 py-2.5 border border-gray-600 rounded-lg bg-gray-700 text-white focus:ring-2 focus:ring-green-500 focus:border-transparent transition-colors duration-200"
                     disabled={customSubjectChecked}
                   >
                     <option value="">Select Subject</option>
                     {availableSubjects.filter(subject => 
-                      !subjects.some(s => s.name === subject || (subject === 'LAB' && s.name.includes('LAB')))
+                      !subjects.some(s => s.name === subject)
                     ).map(subject => (
                       <option key={subject} value={subject}>{subject}</option>
                     ))}
@@ -441,15 +438,6 @@ const CreateClass: React.FC = () => {
                       onChange={e => setCustomSubjectName(e.target.value)}
                     />
                   )}
-                  {isLabSelected && (
-                    <input
-                      type="text"
-                      className="w-full mt-2 px-3 py-2.5 border border-gray-600 rounded-lg bg-gray-700 text-white focus:ring-2 focus:ring-green-500 focus:border-transparent transition-colors duration-200"
-                      placeholder="Enter subject name for lab (e.g., Programming, Database)"
-                      value={labSubjectName}
-                      onChange={e => setLabSubjectName(e.target.value)}
-                    />
-                  )}
                 </div>
                 <div className="space-y-1">
                   <label className="block text-sm font-medium text-gray-300">
@@ -465,6 +453,22 @@ const CreateClass: React.FC = () => {
                       <option key={faculty.user._id} value={faculty.user._id}>
                         {faculty.name} ({faculty.collegeId})
                       </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-sm font-medium text-gray-300">
+                    Period <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    value={newSubject.period}
+                    onChange={e => setNewSubject(prev => ({ ...prev, period: e.target.value }))}
+                    className="w-full px-3 py-2.5 border border-gray-600 rounded-lg bg-gray-700 text-white focus:ring-2 focus:ring-green-500 focus:border-transparent transition-colors duration-200"
+                    required
+                  >
+                    <option value="">Select Period</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map(period => (
+                      <option key={period} value={period}>{period}</option>
                     ))}
                   </select>
                 </div>
@@ -492,11 +496,9 @@ const CreateClass: React.FC = () => {
                           <span className="text-gray-300 ml-2">
                             - {facultyList.find(f => f.user._id === subject.teacherId)?.name || 'Unknown'}
                           </span>
-                          {subject.isLab && (
-                            <span className="text-green-400 ml-2 text-sm">
-                              (Lab - {subject.duration}hrs)
-                            </span>
-                          )}
+                          <span className="text-gray-300 ml-2">
+                            (Period: {subject.period})
+                          </span>
                         </div>
                         <Button
                           type="button"

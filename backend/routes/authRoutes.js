@@ -179,17 +179,6 @@ export const verifyToken = async (req, res, next) => {
       collegeId: user.collegeId
     };
 
-    // If teacher, fetch classCode
-    if (req.user.role === 'faculty') {
-      const classDoc = await Class.findOne({ teacher: user._id }).select('classCode');
-      if (classDoc) {
-        req.user.classCode = classDoc.classCode;
-        console.log('Assigned classCode to req.user:', req.user.classCode);
-      } else {
-        console.log('No class found for teacher:', user._id);
-      }
-    }
-
     console.log('req.user set:', req.user);
     next();
   } catch (error) {

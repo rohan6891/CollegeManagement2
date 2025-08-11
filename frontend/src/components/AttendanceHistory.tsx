@@ -24,12 +24,14 @@ interface AttendanceHistoryProps {
   isOpen: boolean;
   onClose: () => void;
   classCode: string;
+  classId: string; // Added classId prop
 }
 
 const AttendanceHistory: React.FC<AttendanceHistoryProps> = ({
   isOpen,
   onClose,
-  classCode
+  classCode,
+  classId
 }) => {
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -40,23 +42,59 @@ const AttendanceHistory: React.FC<AttendanceHistoryProps> = ({
     if (isOpen) {
       loadAttendanceHistory();
     }
-  }, [isOpen]);
+  }, [isOpen, classCode]);
 
   const loadAttendanceHistory = async () => {
     try {
       setLoading(true);
-      const teacherAuth = localStorage.getItem('teacherAuth');
-      if (!teacherAuth) return;
+      let token = null;
+      const teacherInfo = localStorage.getItem('teacher');
+      if (teacherInfo) {
+        try {
+          const authData = JSON.parse(teacherInfo);
+          token = authData.token || localStorage.getItem('token');
+        } catch (e) {
+          console.warn('Failed to parse teacher info:', e);
+        }
+      } else {
+        token = localStorage.getItem('token');
+      }
 
-      const authData = JSON.parse(teacherAuth);
+      if (!token) {
+        toast.error('No authentication found. Please login again.');
+        setTimeout(() => {
+          localStorage.removeItem('token');
+          localStorage.removeItem('teacher');
+          window.location.href = '/teacher';
+        }, 2000);
+        return;
+      }
+
+      axios.defaults.baseURL = 'http://localhost:5000';
+
+      console.log(`Loading attendance history for classCode: ${classCode}, classId: ${classId}`);
       const response = await axios.get(`/api/attendance/class/${classCode}`, {
-        headers: { Authorization: `Bearer ${authData.token}` }
+        headers: { Authorization: `Bearer ${token}` }
       });
 
+      console.log('Attendance records loaded:', response.data);
       setAttendanceRecords(response.data.attendanceRecords || []);
     } catch (error: any) {
-      console.error('Error loading attendance history:', error);
-      toast.error('Failed to load attendance history');
+      console.error('Error loading attendance history:', error.response?.data || error);
+      if (error.response?.status === 401) {
+        toast.error('Session expired. Redirecting to login...');
+        setTimeout(() => {
+          localStorage.removeItem('token');
+          localStorage.removeItem('teacher');
+          window.location.href = '/teacher';
+        }, 2000);
+      } else if (error.response?.status === 403) {
+        toast.error('Access denied. Please check your permissions.');
+      } else if (error.response?.status === 404) {
+        toast.error('Class not found. Please refresh and try again.');
+      } else {
+        toast.error(error.response?.data?.message || 'Failed to load attendance history.');
+      }
     } finally {
       setLoading(false);
     }
@@ -82,7 +120,10 @@ const AttendanceHistory: React.FC<AttendanceHistoryProps> = ({
       <Card className="max-w-6xl w-full max-h-[90vh] overflow-hidden border border-gray-700 shadow-2xl">
         {/* Modal Header */}
         <div className="flex justify-between items-center border-b border-gray-700 px-8 py-6 bg-neutral-900">
-          <h2 className="text-2xl font-bold text-white">Attendance History</h2>
+          <div>
+            <h2 className="text-2xl font-bold text-white">Attendance History</h2>
+            <p className="text-gray-400 mt-1">Class: {classCode} (ID: {classId})</p>
+          </div>
           <Button
             onClick={onClose}
             variant="secondary"

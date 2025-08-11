@@ -6,7 +6,9 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Student from '../models/Student.js';
 import Class from '../models/Class.js';
+import Faculty from '../models/Faculty.js';
 import { verifyToken } from './authRoutes.js';
+import mongoose from 'mongoose';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -73,7 +75,7 @@ router.get('/dashboard', verifyToken, async (req, res) => {
         marks: mark.marks,
         totalMarks: mark.totalMarks,
         date: mark.date,
-        isPassed: mark.marks >= (mark.totalMarks * 0.5) // Pass if marks >= 50% of total
+        isPassed: mark.marks >= (mark.totalMarks * 0.5)
       }));
 
     const semesterMarks = student.marks
@@ -83,7 +85,7 @@ router.get('/dashboard', verifyToken, async (req, res) => {
         marks: mark.marks,
         totalMarks: mark.totalMarks,
         date: mark.date,
-        isPassed: mark.marks >= (mark.totalMarks * 0.5) // Pass if marks >= 50% of total
+        isPassed: mark.marks >= (mark.totalMarks * 0.5)
       }));
 
     // Prepare response data
@@ -141,19 +143,26 @@ router.get('/class/:classCode', verifyToken, async (req, res) => {
     }
 
     const { classCode } = req.params;
-
-    console.log('Looking for class with classCode:', classCode);
     const classDoc = await Class.findOne({ classCode: { $regex: `^${classCode}$`, $options: 'i' } });
     if (!classDoc) {
       console.log('Class not found for classCode:', classCode);
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    console.log('Found class:', classDoc.classCode);
-    console.log('User classCode:', req.user.classCode);
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
 
-    if (req.user.classCode !== classDoc.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, class: classDoc.classCode });
+    // Check if teacher is assigned to the class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: classDoc._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this class' });
     }
 
@@ -175,7 +184,6 @@ router.get('/class/:classCode', verifyToken, async (req, res) => {
           address: student.address,
           credentials: {
             username: student.credentials.username
-            // Exclude password for security
           },
           attendancePercentage: await student.getAttendancePercentage(),
           attendanceStatus: (await student.getAttendanceStatus()).status,
@@ -243,8 +251,20 @@ router.put('/:studentId/attendance', verifyToken, async (req, res) => {
       return res.status(404).json({ message: 'Class not assigned to student' });
     }
 
-    if (req.user.classCode !== student.class.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, student: student.class.classCode });
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
+    // Check if teacher is assigned to the class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: student.class._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: student.class.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this student' });
     }
 
@@ -303,34 +323,37 @@ router.put('/:studentId/marks', verifyToken, async (req, res) => {
       return res.status(404).json({ message: 'Class not assigned to student' });
     }
 
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
     // Check if teacher has access to this class
-    const teacherClass = await Class.findOne({ 
+    const teacherClass = await Class.findOne({
       $or: [
-        { teacher: req.user.userId },
-        { 'subjects.teacher': req.user.userId }
+        { teacher: userId },
+        { 'subjects.teacher': userId }
       ],
       _id: student.class._id
     });
 
     if (!teacherClass) {
-      console.log('Access denied - teacher not assigned to this class');
+      console.log('Access denied - teacher not assigned to class:', { classCode: student.class.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this student' });
     }
 
     const marksArray = Array.isArray(marks) ? marks : [marks];
-    
+
     // Validate marks data
     for (const mark of marksArray) {
       if (!mark.subject || typeof mark.marks !== 'number' || mark.marks < 0) {
-        return res.status(400).json({ 
-          message: 'Invalid marks data. Subject and valid marks are required.' 
+        return res.status(400).json({
+          message: 'Invalid marks data. Subject and valid marks are required.'
         });
       }
-      
+
       const totalMarks = mark.totalMarks || 100;
       if (mark.marks > totalMarks) {
-        return res.status(400).json({ 
-          message: `Marks cannot exceed total marks (${totalMarks}) for subject ${mark.subject}` 
+        return res.status(400).json({
+          message: `Marks cannot exceed total marks (${totalMarks}) for subject ${mark.subject}`
         });
       }
     }
@@ -358,8 +381,8 @@ router.put('/:studentId/marks', verifyToken, async (req, res) => {
     });
   } catch (error) {
     console.error('Update marks error:', error);
-    res.status(500).json({ 
-      message: 'Server error', 
+    res.status(500).json({
+      message: 'Server error',
       error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error'
     });
   }
@@ -378,18 +401,26 @@ router.post('/upload-csv/:classId', verifyToken, upload.single('csvFile'), async
     }
 
     const { classId } = req.params;
-
-    console.log('Looking for class with classId:', classId);
     const classDoc = await Class.findOne({ classId });
     if (!classDoc) {
       console.log('Class not found for classId:', classId);
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    console.log('Found class:', classDoc.classCode);
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
 
-    if (req.user.classCode !== classDoc.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, class: classDoc.classCode });
+    // Check if teacher has access to this class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: classDoc._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: classDoc.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this class' });
     }
 
@@ -571,19 +602,26 @@ router.get('/by-class/:classId', verifyToken, async (req, res) => {
     }
 
     const { classId } = req.params;
-
-    console.log('Looking for class with classId:', classId);
     const classDoc = await Class.findOne({ classId });
     if (!classDoc) {
       console.log('Class not found for classId:', classId);
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    console.log('Found class:', classDoc.classCode);
-    console.log('User classCode:', req.user.classCode);
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
 
-    if (req.user.classCode !== classDoc.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, class: classDoc.classCode });
+    // Check if teacher has access to this class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: classDoc._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: classDoc.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this class' });
     }
 
@@ -631,15 +669,26 @@ router.post('/attendance/:classId', verifyToken, async (req, res) => {
     const { classId } = req.params;
     const { subject, date, attendanceData } = req.body;
 
-    console.log('Looking for class with classId:', classId);
     const classDoc = await Class.findOne({ classId });
     if (!classDoc) {
       console.log('Class not found for classId:', classId);
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    if (req.user.classCode !== classDoc.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, class: classDoc.classCode });
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
+    // Check if teacher has access to this class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: classDoc._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: classDoc.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this class' });
     }
 
@@ -654,7 +703,7 @@ router.post('/attendance/:classId', verifyToken, async (req, res) => {
           continue;
         }
 
-        if (!student.class || student.class.classCode !== classDoc.classCode) {
+        if (!student.class || student.class._id.toString() !== classDoc._id.toString()) {
           errors.push(`Student ${student.name} not in this class`);
           continue;
         }
@@ -710,8 +759,8 @@ router.post('/bulk-marks/:classId', verifyToken, async (req, res) => {
 
     // Validate input
     if (!subject || !type || !studentsMarks || !Array.isArray(studentsMarks)) {
-      return res.status(400).json({ 
-        message: 'Subject, type, and studentsMarks array are required' 
+      return res.status(400).json({
+        message: 'Subject, type, and studentsMarks array are required'
       });
     }
 
@@ -720,25 +769,26 @@ router.post('/bulk-marks/:classId', verifyToken, async (req, res) => {
     }
 
     const totalMarks = maxMarks || 100;
-
-    // Find the class
     const classDoc = await Class.findOne({ classId });
     if (!classDoc) {
       console.log('Class not found for classId:', classId);
       return res.status(404).json({ message: 'Class not found' });
     }
 
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
     // Check if teacher has access to this class
-    const teacherClass = await Class.findOne({ 
+    const teacherClass = await Class.findOne({
       $or: [
-        { teacher: req.user.userId },
-        { 'subjects.teacher': req.user.userId }
+        { teacher: userId },
+        { 'subjects.teacher': userId }
       ],
       _id: classDoc._id
     });
 
     if (!teacherClass) {
-      console.log('Access denied - teacher not assigned to this class');
+      console.log('Access denied - teacher not assigned to class:', { classCode: classDoc.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this class' });
     }
 
@@ -749,7 +799,7 @@ router.post('/bulk-marks/:classId', verifyToken, async (req, res) => {
     for (const studentMark of studentsMarks) {
       try {
         const { studentId, marks } = studentMark;
-        
+
         if (!studentId || typeof marks !== 'number' || marks < 0 || marks > totalMarks) {
           errors.push(`Invalid marks data for student ${studentId}`);
           continue;
@@ -776,7 +826,7 @@ router.post('/bulk-marks/:classId', verifyToken, async (req, res) => {
         });
 
         await student.save();
-        
+
         results.push({
           studentId: student._id,
           name: student.name,
@@ -808,8 +858,8 @@ router.post('/bulk-marks/:classId', verifyToken, async (req, res) => {
     });
   } catch (error) {
     console.error('Bulk marks allocation error:', error);
-    res.status(500).json({ 
-      message: 'Server error', 
+    res.status(500).json({
+      message: 'Server error',
       error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error'
     });
   }
@@ -828,15 +878,26 @@ router.post('/upload-marks/:classId', verifyToken, upload.single('marksFile'), a
     }
 
     const { classId } = req.params;
-    console.log('Looking for class with classId:', classId);
     const classDoc = await Class.findOne({ classId });
     if (!classDoc) {
       console.log('Class not found for classId:', classId);
       return res.status(404).json({ message: 'Class not found' });
     }
 
-    if (req.user.classCode !== classDoc.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, class: classDoc.classCode });
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
+    // Check if teacher has access to this class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: classDoc._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: classDoc.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this class' });
     }
 
@@ -858,7 +919,7 @@ router.post('/upload-marks/:classId', verifyToken, upload.single('marksFile'), a
                 rollNumber: row.rollNumber?.trim(),
                 subject: row.subject?.trim(),
                 marks: parseFloat(row.marks),
-                totalMarks: parseFloat(row.totalMarks) || 100, // Default to 100
+                totalMarks: parseFloat(row.totalMarks) || 100,
                 type: row.type?.trim() || 'internal'
               };
 
@@ -900,7 +961,7 @@ router.post('/upload-marks/:classId', verifyToken, upload.single('marksFile'), a
           continue;
         }
 
-        if (!student.class || student.class.classCode !== classDoc.classCode) {
+        if (!student.class || student.class._id.toString() !== classDoc._id.toString()) {
           saveErrors.push(`Student ${mark.rollNumber} not in this class`);
           continue;
         }
@@ -968,8 +1029,20 @@ router.delete('/:studentId', verifyToken, async (req, res) => {
       return res.status(404).json({ message: 'Class not assigned to student' });
     }
 
-    if (req.user.classCode !== student.class.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, student: student.class.classCode });
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
+    // Check if teacher has access to this class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: student.class._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: student.class.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this student' });
     }
 
@@ -1000,7 +1073,6 @@ router.get('/:studentId/marks', verifyToken, async (req, res) => {
     }
 
     const { studentId } = req.params;
-
     const student = await Student.findById(studentId).populate('class');
     if (!student) {
       console.log('Student not found:', studentId);
@@ -1014,16 +1086,19 @@ router.get('/:studentId/marks', verifyToken, async (req, res) => {
 
     // Check access permissions
     if (req.user.role === 'faculty') {
-      const teacherClass = await Class.findOne({ 
+      // Convert userId to ObjectId
+      const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
+      const teacherClass = await Class.findOne({
         $or: [
-          { teacher: req.user.userId },
-          { 'subjects.teacher': req.user.userId }
+          { teacher: userId },
+          { 'subjects.teacher': userId }
         ],
         _id: student.class._id
       });
 
       if (!teacherClass) {
-        console.log('Access denied - teacher not assigned to this class');
+        console.log('Access denied - teacher not assigned to class:', { classCode: student.class.classCode, teacher: req.user.userId });
         return res.status(403).json({ message: 'Access denied to this student' });
       }
     } else if (req.user.role === 'student') {
@@ -1071,8 +1146,8 @@ router.get('/:studentId/marks', verifyToken, async (req, res) => {
     res.json(marksData);
   } catch (error) {
     console.error('Get student marks error:', error);
-    res.status(500).json({ 
-      message: 'Server error', 
+    res.status(500).json({
+      message: 'Server error',
       error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error'
     });
   }
@@ -1091,7 +1166,6 @@ router.get('/details/:studentId', verifyToken, async (req, res) => {
     }
 
     const { studentId } = req.params;
-
     const student = await Student.findById(studentId).populate('class');
     if (!student) {
       console.log('Student not found:', studentId);
@@ -1103,8 +1177,20 @@ router.get('/details/:studentId', verifyToken, async (req, res) => {
       return res.status(404).json({ message: 'Class not assigned to student' });
     }
 
-    if (req.user.classCode !== student.class.classCode) {
-      console.log('Access denied - classCode mismatch:', { user: req.user.classCode, student: student.class.classCode });
+    // Convert userId to ObjectId
+    const userId = mongoose.Types.ObjectId.createFromHexString(req.user.userId.toString());
+
+    // Check if teacher has access to this class
+    const teacherClass = await Class.findOne({
+      $or: [
+        { teacher: userId },
+        { 'subjects.teacher': userId }
+      ],
+      _id: student.class._id
+    });
+
+    if (!teacherClass) {
+      console.log('Access denied - teacher not assigned to class:', { classCode: student.class.classCode, teacher: req.user.userId });
       return res.status(403).json({ message: 'Access denied to this student' });
     }
 

@@ -16,6 +16,8 @@ interface AttendanceModalProps {
   onClose: () => void;
   subject: string;
   classCode: string;
+  classId: string; // Added classId prop
+  period: number | null;
   onAttendanceTaken: () => void;
 }
 
@@ -24,24 +26,37 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
   onClose,
   subject,
   classCode,
+  classId,
+  period,
   onAttendanceTaken
 }) => {
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
-  const [selectedPeriod, setSelectedPeriod] = useState('1');
 
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && classCode && classId) {
       loadStudents();
     }
-  }, [isOpen, classCode]);
+  }, [isOpen, classCode, classId]);
 
   const loadStudents = async () => {
     try {
       setLoading(true);
-      const token = localStorage.getItem('token');
+      let token = null;
+      const teacherInfo = localStorage.getItem('teacher');
+      if (teacherInfo) {
+        try {
+          const authData = JSON.parse(teacherInfo);
+          token = authData.token || localStorage.getItem('token');
+        } catch (e) {
+          console.warn('Failed to parse teacher info:', e);
+        }
+      } else {
+        token = localStorage.getItem('token');
+      }
+
       if (!token) {
         toast.error('No authentication found. Please login again.');
         setTimeout(() => {
@@ -52,7 +67,20 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
         return;
       }
 
-      console.log('Loading students for attendance with classCode:', classCode);
+      axios.defaults.baseURL = 'http://localhost:5000';
+
+      console.log(`Validating class for classId: ${classId}, classCode: ${classCode}`);
+      // Validate class access
+      const classResponse = await axios.get(`/api/classes/${classId}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+
+      if (!classResponse.data.classInfo) {
+        toast.error('Class information not found.');
+        return;
+      }
+
+      console.log(`Loading students for attendance with classCode: ${classCode}`);
       const response = await axios.get(`/api/students/class/${classCode}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -73,8 +101,7 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
         toast.error('No students found in this class');
       }
     } catch (error: any) {
-      console.error('Error loading students:', error);
-      console.error('Error details:', error.response?.data);
+      console.error('Error loading students:', error.response?.data || error);
       if (error.response?.status === 401 || error.response?.status === 403) {
         toast.error('Session expired. Redirecting to login...');
         setTimeout(() => {
@@ -82,6 +109,8 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
           localStorage.removeItem('teacher');
           window.location.href = '/teacher';
         }, 2000);
+      } else if (error.response?.status === 404) {
+        toast.error('Class not found. Please refresh and try again.');
       } else {
         toast.error(error.response?.data?.message || 'Failed to load students. Please check your connection.');
       }
@@ -109,7 +138,19 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
   const handleSubmit = async () => {
     try {
       setSubmitting(true);
-      const token = localStorage.getItem('token');
+      let token = null;
+      const teacherInfo = localStorage.getItem('teacher');
+      if (teacherInfo) {
+        try {
+          const authData = JSON.parse(teacherInfo);
+          token = authData.token || localStorage.getItem('token');
+        } catch (e) {
+          console.warn('Failed to parse teacher info:', e);
+        }
+      } else {
+        token = localStorage.getItem('token');
+      }
+
       if (!token) {
         toast.error('No authentication found. Please login again.');
         setTimeout(() => {
@@ -120,15 +161,24 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
         return;
       }
 
+      if (period === null || period < 1 || period > 8) {
+        toast.error('Invalid period selected.');
+        return;
+      }
+
       const attendanceData = students.map(student => ({
         studentId: student._id,
+        rollNumber: student.rollNumber,
+        name: student.name,
         present: student.present
       }));
 
       console.log('Submitting attendance:', {
         subject,
         date: selectedDate,
+        period,
         classCode,
+        classId,
         attendanceData: attendanceData.length,
         presentCount: attendanceData.filter(s => s.present).length
       });
@@ -136,8 +186,9 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
       const response = await axios.post('/api/attendance/take', {
         subject,
         date: selectedDate,
-        period: selectedPeriod,
+        period,
         classCode,
+        classId, // Include classId for validation
         attendanceData
       }, {
         headers: { Authorization: `Bearer ${token}` }
@@ -148,11 +199,13 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
       onAttendanceTaken();
       onClose();
     } catch (error: any) {
-      console.error('Error taking attendance:', error);
-      console.error('Error details:', error.response?.data);
-
-      if (error.response?.status === 400 && error.response?.data?.message?.includes('already taken')) {
-        toast.error('Attendance already taken for this subject on this date');
+      console.error('Error taking attendance:', error.response?.data || error);
+      if (error.response?.status === 400 && error.response?.data?.error?.includes('already taken')) {
+        toast.error('Attendance already taken for this subject and period on this date');
+      } else if (error.response?.status === 400 && error.response?.data?.error?.includes('Invalid period')) {
+        toast.error('Invalid period selected for this subject');
+      } else if (error.response?.status === 403 && error.response?.data?.error?.includes('not assigned')) {
+        toast.error('You are not assigned to teach this subject in the selected period');
       } else if (error.response?.status === 401 || error.response?.status === 403) {
         toast.error('Session expired. Redirecting to login...');
         setTimeout(() => {
@@ -163,7 +216,7 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
       } else if (error.response?.status === 404) {
         toast.error('Class not found. Please refresh and try again.');
       } else {
-        toast.error(error.response?.data?.message || 'Failed to record attendance. Please try again.');
+        toast.error(error.response?.data?.error || 'Failed to record attendance. Please try again.');
       }
     } finally {
       setSubmitting(false);
@@ -182,7 +235,7 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
         <div className="flex justify-between items-center border-b border-gray-700 px-8 py-6 bg-neutral-900">
           <div>
             <h2 className="text-2xl font-bold text-white">Take Attendance</h2>
-            <p className="text-gray-400 mt-1">Subject: {subject}</p>
+            <p className="text-gray-400 mt-1">Subject: {subject} (Period {period}, Class: {classCode}, ID: {classId})</p>
           </div>
           <Button
             onClick={onClose}
@@ -204,21 +257,6 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
                 onChange={e => setSelectedDate(e.target.value)}
                 className="border border-gray-600 rounded-lg px-3 py-2 bg-gray-800 text-white focus:border-green-500 focus:ring-2 focus:ring-green-500"
               />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-300 mb-1">Period</label>
-              <select
-                value={selectedPeriod}
-                onChange={e => setSelectedPeriod(e.target.value)}
-                className="border border-gray-600 rounded-lg px-3 py-2 bg-gray-800 text-white focus:border-green-500 focus:ring-2 focus:ring-green-500"
-              >
-                <option value="1">1st Period</option>
-                <option value="2">2nd Period</option>
-                <option value="3">3rd Period</option>
-                <option value="4">4th Period</option>
-                <option value="5">5th Period</option>
-                <option value="6">6th Period</option>
-              </select>
             </div>
             <div className="flex gap-2 md:ml-auto">
               <Button
@@ -308,7 +346,7 @@ const AttendanceModal: React.FC<AttendanceModalProps> = ({
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={submitting || loading}
+            disabled={submitting || loading || !students.length || period === null}
             variant="primary"
             size="md"
           >

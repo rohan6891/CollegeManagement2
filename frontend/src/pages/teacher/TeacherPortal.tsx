@@ -13,74 +13,15 @@ const TeacherPortal: React.FC = () => {
   const navigate = useNavigate();
   const [loginData, setLoginData] = useState({
     username: '',
-    password: '',
-    selectedClassId: ''
-  });
+    password: ''  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [availableClasses, setAvailableClasses] = useState<any[]>([]);
-  const [loadingClasses, setLoadingClasses] = useState(false);
-
-  // Load available classes on component mount
-  React.useEffect(() => {
-    loadAvailableClasses();
-  }, []);
-
-  const loadAvailableClasses = async () => {
-    try {
-      setLoadingClasses(true);
-      
-      // Try with and without auth token
-      const token = localStorage.getItem('token');
-      const config = token ? {
-        headers: { Authorization: `Bearer ${token}` }
-      } : {};
-      
-      console.log('Making request to /api/classes with config:', config);
-      const response = await axios.get('/api/classes', config);
-      console.log('Available classes response:', response.data);
-      console.log('Classes array:', response.data.classes);
-      
-      if (response.data.classes && Array.isArray(response.data.classes)) {
-        setAvailableClasses(response.data.classes);
-        console.log('Set available classes:', response.data.classes.length, 'classes');
-        
-        if (response.data.classes.length === 0) {
-          toast.error('No classes found. Please create classes in admin panel first.');
-        }
-      } else {
-        console.log('No classes found or invalid format');
-        setAvailableClasses([]);
-        toast.error('No classes found in response');
-      }
-    } catch (error: any) {
-      console.error('Error loading classes:', error);
-      console.error('Error response:', error.response?.data);
-      console.error('Error status:', error.response?.status);
-      
-      if (error.response?.status === 401) {
-        toast.error('Authentication required to load classes');
-      } else if (error.response?.status === 404) {
-        toast.error('Classes API endpoint not found');
-      } else {
-        toast.error(`Failed to load classes: ${error.response?.data?.message || error.message}`);
-      }
-    } finally {
-      setLoadingClasses(false);
-    }
-  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
 
-    // Validate all fields
-    if (!loginData.selectedClassId) {
-      setError('Please select a class');
-      setLoading(false);
-      return;
-    }
     if (!loginData.username) {
       setError('Please enter your username');
       setLoading(false);
@@ -96,7 +37,6 @@ const TeacherPortal: React.FC = () => {
       const response = await axios.post('/api/auth/login', {
         username: loginData.username,
         password: loginData.password,
-        classId: loginData.selectedClassId
       });
 
       console.log('Login response:', response.data);
@@ -162,27 +102,6 @@ const TeacherPortal: React.FC = () => {
             )}
             
             <form onSubmit={handleLogin} className="space-y-4">
-              <div className="space-y-1">
-                <label className="block text-sm font-medium text-gray-300 text-left">
-                  Select Class <span className="text-red-500">*</span>
-                </label>
-                <select
-                  value={loginData.selectedClassId}
-                  onChange={(e) => setLoginData(prev => ({ ...prev, selectedClassId: e.target.value }))}
-                  className="w-full px-3 py-2.5 border border-gray-600 rounded-lg bg-gray-700 text-white focus:ring-2 focus:ring-green-500 focus:border-transparent transition-colors duration-200"
-                  required
-                  disabled={loadingClasses || loading}
-                >
-                  <option value="">
-                    {loadingClasses ? 'Loading classes...' : 'Choose a class'}
-                  </option>
-                  {availableClasses.map(cls => (
-                    <option key={cls._id} value={cls._id}>
-                      {cls.classCode} - {cls.course} {cls.year}-{cls.semester} ({cls.university})
-                    </option>
-                  ))}
-                </select>
-              </div>
 
               <Input
                 label="Username"
@@ -208,7 +127,7 @@ const TeacherPortal: React.FC = () => {
                 type="submit"
                 className="w-full"
                 size="lg"
-                disabled={loading || loadingClasses}
+                disabled={loading}
               >
                 {loading ? 'Logging in...' : 'Login'}
               </Button>
